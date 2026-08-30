@@ -105,7 +105,9 @@ class Indicator(Gtk.Application):
 
         if config.getboolean("CONFIGURATION", "application_on"):
 
-            if os.system("pkexec slimbookbattery-pkexec autostart") == 0:
+            if subprocess.run(
+                ["pkexec", "slimbookbattery-pkexec", "autostart"]
+            ).returncode == 0:
                 logger.debug("Brightness set")
 
             mode = config.getint("CONFIGURATION", "modo_actual")
@@ -206,7 +208,7 @@ class Indicator(Gtk.Application):
 
     def modo_avanzado(self, item):
         logger.debug("preferencias")
-        os.system(os.path.join(CURRENT_PATH, "slimbookbatterypreferences.py"))
+        subprocess.Popen([sys.executable, os.path.join(CURRENT_PATH, "slimbookbatterypreferences.py")])
 
     def modo_apagado(self, item):
         self.current_mode = "0"
@@ -215,7 +217,7 @@ class Indicator(Gtk.Application):
         logger.debug("Off")
 
     def salir(self, item):
-        os.system("pkexec slimbookbattery-pkexec service stop")
+        subprocess.run(["pkexec", "slimbookbattery-pkexec", "service", "stop"])
         Gtk.main_quit()
 
 
@@ -232,19 +234,24 @@ def check_plug():
         last_plug = abs(last_date - today).days
 
         if last_plug >= 15:
-            code, stdout = subprocess.getstatusoutput(
-                "cat /sys/class/power_supply/BAT0/status"
-            )
+            try:
+                with open("/sys/class/power_supply/BAT0/status") as f:
+                    stdout = f.read().strip()
+                code = 0
+            except Exception:
+                code = 1
+                stdout = ""
 
             if code == 0 and stdout != "Discharging":
-                cmd = 'notify-send --icon {} "Slimbook Battery" "{}"'.format(
-                    os.path.join(CURRENT_PATH, "../images/normal.png"),
-                    _(
-                        "It seems that you have been connected to AC for at least 15 days, "
-                        "we recommend you to disconnect your charger, and discharge battery"
-                    ),
+                icon_path = os.path.join(CURRENT_PATH, "../images/normal.png")
+                msg = _(
+                    "It seems that you have been connected to AC for at least 15 days, "
+                    "we recommend you to disconnect your charger, and discharge battery"
                 )
-                os.system(cmd)
+                subprocess.run([
+                    "notify-send", "--icon", icon_path,
+                    "Slimbook Battery", msg
+                ])
             else:
                 logger.debug("Resetting last unplugged date")
                 config.set("CONFIGURATION", "plugged", str(date.today()))
@@ -264,11 +271,10 @@ def check_plug():
 
 
 def animations(mode):
-    exitcode, stdout = subprocess.getstatusoutput(
-        "echo $XDG_CURRENT_DESKTOP | grep -i gnome"
-    )
+    desktop = os.environ.get("XDG_CURRENT_DESKTOP", "")
+    is_gnome = "gnome" in desktop.lower()
 
-    if exitcode == 0:
+    if is_gnome:
         logger.info(f"Setting mode {mode} animations")
 
         MODES = {
@@ -279,33 +285,41 @@ def animations(mode):
         }
         try:
             animations = MODES.get(str(mode))
-        except:
+        except Exception:
             logger.error("Mode not found")
             animations = True
 
         if animations:
             logger.debug("Animations Active")
-            os.system("dconf write /org/gnome/desktop/interface/enable-animations true")
-            os.system(
-                "dconf write /org/gnome/shell/extensions/dash-to-panel/animate-app-switch true"
-            )
-            os.system(
-                "dconf write /org/gnome/shell/extensions/dash-to-panel/animate-window-launch true"
-            )
+            subprocess.run([
+                "dconf", "write",
+                "/org/gnome/desktop/interface/enable-animations", "true"
+            ])
+            subprocess.run([
+                "dconf", "write",
+                "/org/gnome/shell/extensions/dash-to-panel/animate-app-switch", "true"
+            ])
+            subprocess.run([
+                "dconf", "write",
+                "/org/gnome/shell/extensions/dash-to-panel/animate-window-launch", "true"
+            ])
         else:
             logger.debug("Animations Inactive")
-            os.system(
-                "dconf write /org/gnome/desktop/interface/enable-animations false"
-            )
-            os.system(
-                "dconf write /org/gnome/shell/extensions/dash-to-panel/animate-app-switch false"
-            )
-            os.system(
-                "dconf write /org/gnome/shell/extensions/dash-to-panel/animate-window-launch false"
-            )
+            subprocess.run([
+                "dconf", "write",
+                "/org/gnome/desktop/interface/enable-animations", "false"
+            ])
+            subprocess.run([
+                "dconf", "write",
+                "/org/gnome/shell/extensions/dash-to-panel/animate-app-switch", "false"
+            ])
+            subprocess.run([
+                "dconf", "write",
+                "/org/gnome/shell/extensions/dash-to-panel/animate-window-launch", "false"
+            ])
 
     else:
-        logger.error(f"Not Gnome desktop {exitcode} {stdout}")
+        logger.error(f"Not Gnome desktop {desktop}")
 
 
 def update_config(section, variable, value):
@@ -332,10 +346,10 @@ if __name__ == "__main__":
     if config.getboolean("CONFIGURATION", "alerts"):
         if not os.path.isfile("/lib/systemd/system/slimbookbattery.service"):
             logger.info("Creating notification service")
-            os.system("pkexec slimbookbattery-pkexec service create")
+            subprocess.run(["pkexec", "slimbookbattery-pkexec", "service", "create"])
 
         logger.debug("Opening notification service")
-        os.system("pkexec slimbookbattery-pkexec service restart")
+        subprocess.run(["pkexec", "slimbookbattery-pkexec", "service", "restart"])
 
     Indicator()
 

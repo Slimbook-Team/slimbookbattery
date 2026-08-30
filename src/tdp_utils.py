@@ -17,15 +17,14 @@ def get_tdp_controller():
         tdp_controller = battery_conf.get("TDP", "tdpcontroller")
     else:
         tdp_controller = ""
-        code, msg = subprocess.getstatusoutput(
-            "cat /proc/cpuinfo | grep 'model name' | head -n1"
+        result = subprocess.run(
+            ["cat", "/proc/cpuinfo"], capture_output=True, text=True
         )
-        if code == 0:
+        if result.returncode == 0:
+            msg = result.stdout
             if "intel" in msg.lower():
-                # print('Intel detected')
                 tdp_controller = "slimbookintelcontroller"
             elif "amd" in msg.lower():
-                # print('AMD detected')
                 tdp_controller = "slimbookamdcontroller"
             else:
                 print("Could not find TDP controller for your processor")

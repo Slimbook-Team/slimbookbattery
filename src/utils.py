@@ -1,11 +1,32 @@
 import getpass
 import gettext
 import os
+import re
 import subprocess
+import sys
 import locale
 import logging
 
 from pkg_resources import parse_version as parse_version
+
+_UNSAFE_SHELL_CHARS = re.compile(r'[;|&`$(){}!\n\r]')
+
+
+def sanitize_path(path):
+    """Validates that a path does not contain unsafe shell characters."""
+    if not isinstance(path, str):
+        raise ValueError(f"Path must be a string, got {type(path).__name__}")
+    if _UNSAFE_SHELL_CHARS.search(path):
+        raise ValueError(f"Path contains unsafe characters: {path}")
+    return path
+
+
+def sanitize_arg(arg):
+    """Validates that an argument is safe for use in shell commands."""
+    arg_str = str(arg)
+    if _UNSAFE_SHELL_CHARS.search(arg_str):
+        raise ValueError(f"Argument contains unsafe characters: {arg_str}")
+    return arg_str
 
 
 def get_logger(logger_name, create_file=False):
@@ -96,11 +117,15 @@ def get_user(from_file=None):
         user_name = os.getlogin()
 
     if from_file and os.path.exists(from_file):
-        exit_code, candidate = subprocess.getstatusoutput(
-            f'cat {from_file} | tail -n 1 | cut -f 2 -d "@"'
-        )
-        if exit_code != 0:
-            user_name = candidate
+        try:
+            with open(from_file, "r") as f:
+                lines = f.readlines()
+            if lines:
+                last_line = lines[-1].strip()
+                if "@" in last_line:
+                    user_name = last_line.rsplit("@", 1)[-1]
+        except Exception:
+            logger.error(f"Could not read user from file: {from_file}")
 
     if user_name == "root":
         if "SUDO_USER" in os.environ and os.environ["SUDO_USER"] != "root":
@@ -109,9 +134,12 @@ def get_user(from_file=None):
             var = 10
             while var > 0:
                 var -= 1
-                user_name = subprocess.getoutput(
-                    'last -wn1 | head -n 1 | cut -f 1 -d " "'
+                result = subprocess.run(
+                    ["last", "-wn1"], capture_output=True, text=True
                 )
+                if result.returncode == 0 and result.stdout:
+                    first_line = result.stdout.split("\n")[0]
+                    user_name = first_line.split()[0] if first_line.split() else ""
                 logger.debug(f"Username: {user_name}")
                 if user_name != "reboot":
                     break
@@ -170,20 +198,18 @@ def check_package_installed(package_name):
         if pkg_man := get_package_manager():
             try:
                 cmd = PKG_MANAGERS[pkg_man]["get_app_list_cmd"]
-                if (
-                    subprocess.getstatusoutput(
-                        f"{pkg_man} {cmd} | grep {pkg_name}"
-                    )[0] == 0
-                ):
+                result = subprocess.run(
+                    [pkg_man] + cmd.split() + ["grep", pkg_name],
+                    capture_output=True, text=True
+                )
+                if result.returncode == 0:
                     return True
             except Exception:
-                print(Exception)
                 logger.error("Could not get list of installed apps.")
     return False
 
 
 def get_os_info():
-    subprocess.getstatusoutput("cat /etc/*-release")
     import csv
 
     OS_INFO = {}
@@ -193,12 +219,13 @@ def get_os_info():
             if row:
                 OS_INFO[row[0]] = row[1]
 
-    if OS_INFO["ID"]:
-        id = OS_INFO["ID"]
-        id_like = OS_INFO["ID_LIKE"] or None
+    if OS_INFO.get("ID"):
+        os_id = OS_INFO["ID"]
+        id_like = OS_INFO.get("ID_LIKE") or None
     else:
-        id = None
-    return id, id_like
+        os_id = None
+        id_like = None
+    return os_id, id_like
 
 
 def get_languages():
@@ -216,10 +243,16 @@ def get_languages():
 
 def get_tlp_conf_file():
 
-    code, res = subprocess.getstatusoutput('tlp-stat --config | grep "TLP "')
-    if code == 0:
-        res = res[res.find("TLP"):-1]
-        version = res.split(" ")[1]
+    result = subprocess.run(
+        ["tlp-stat", "--config"], capture_output=True, text=True
+    )
+    if result.returncode == 0:
+        for line in result.stdout.split("\n"):
+            if line.strip().startswith("TLP "):
+                version = line.strip().split(" ")[1]
+                break
+        else:
+            version = "1.3"
     else:
         version = "1.3"  # Most common
     try:
@@ -249,26 +282,38 @@ def load_translation(filename):
 
 
 def get_display_resolution():
-    dimensions = subprocess.getoutput("xdpyinfo | grep 'dimensions:'")
+    result = subprocess.run(["xdpyinfo"], capture_output=True, text=True)
+    dimensions = ""
+    if result.returncode == 0:
+        for line in result.stdout.split("\n"):
+            if "dimensions:" in line:
+                dimensions = line
+                break
     dimensions = dimensions.split()
-    dimensions = dimensions[1]
+    dimensions = dimensions[1] if len(dimensions) > 1 else "1920x1080"
     dimensions = dimensions.split("x")
 
     return dimensions
 
 
 def reboot_process(process_name, path):
-    process = subprocess.getoutput(f"pgrep -f {process_name}")
+    sanitize_path(path)
+    result = subprocess.run(
+        ["pgrep", "-f", process_name], capture_output=True, text=True
+    )
+    process = result.stdout
     # If it finds a process, kills it
-    if len(process.split("\n")) > 0:
-        proc_list = process.split("\n")
+    if process.strip():
+        proc_list = process.strip().split("\n")
         print("Processes: ", proc_list)
-        for i in range(len(proc_list)):
-            try:
-                subprocess.getstatusoutput(f"kill -9 {proc_list[i]}")
-            except Exception:
-                print("Killing process failed")
+        for proc_id in proc_list:
+            proc_id = proc_id.strip()
+            if proc_id:
+                try:
+                    subprocess.run(["kill", "-9", proc_id])
+                except Exception:
+                    print("Killing process failed")
     if not os.path.isfile(path):
         return (1, "Process launch path does not exist")
-    if os.system(f"python3 {path} &") == 0:
-        return (0, "Process killed & launched")
+    subprocess.Popen([sys.executable, path])
+    return (0, "Process killed & launched")

@@ -37,7 +37,10 @@ def main():
         os.umask(0)
         os.makedirs(CONFIG_FOLDER, mode=0o766)  # creates with perms
         os.chown(CONFIG_FOLDER, uid, gid)  # set user:group
-        logger.info(subprocess.getoutput(f"ls -la {CONFIG_FOLDER}"))
+        result = subprocess.run(
+            ["ls", "-la", CONFIG_FOLDER], capture_output=True, text=True
+        )
+        logger.info(result.stdout)
     else:
         logger.info(f"Configuration folder ({CONFIG_FOLDER}) found!")
 
@@ -129,18 +132,17 @@ def check_tlp_files():
     # if something changed all will be restored
     for file in files:
 
-        app_default_file = os.path.join(usr_default_dir, file)
+        app_default_file = os.path.join(app_default_dir, file)
         usr_default_file = os.path.join(usr_default_dir, file)
 
         # If user default is different from app default -- updates
         if os.path.isfile(usr_default_file) and os.path.isfile(app_default_file):
             logger.info(f"Checking {file}")
-            if (
-                subprocess.getstatusoutput(f"diff {app_default_dir} {usr_default_dir}")[
-                    0
-                ]
-                != 0
-            ):
+            result = subprocess.run(
+                ["diff", app_default_file, usr_default_file],
+                capture_output=True
+            )
+            if result.returncode != 0:
                 logger.info("Default files have changed, updating:")
                 incidences = True
         else:
