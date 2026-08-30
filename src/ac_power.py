@@ -3,7 +3,6 @@
 
 import configparser
 import os
-import subprocess
 import sys
 from datetime import date
 
@@ -23,7 +22,12 @@ config_file = f"{HOMEDIR}/.config/slimbookbattery/slimbookbattery.conf"
 config = configparser.ConfigParser()
 config.read(config_file)
 
-cmd = subprocess.getstatusoutput("cat /sys/class/power_supply/BAT0/status")
+try:
+    with open("/sys/class/power_supply/BAT0/status") as f:
+        status = f.read().strip()
+    cmd = (0, status)
+except Exception:
+    cmd = (1, "")
 
 if cmd[0] == 0:
     status = cmd[1]

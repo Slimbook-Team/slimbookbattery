@@ -207,33 +207,45 @@ def main(args):  # Args will be like --> command_name value
             brightness_settings(battery_mode)
 
         if args[1] == "report":
-            os.system(
-                f"sudo python3 {CURRENT_PATH}/slimbookbattery-report.py {args[2]} {args[3]} {args[4]}"
+            for arg in args[2:5]:
+                utils.sanitize_arg(arg)
+            subprocess.run(
+                ["sudo", "python3",
+                 f"{CURRENT_PATH}/slimbookbattery-report.py",
+                 args[2], args[3], args[4]]
             )
 
         if args[1] == "restart_tlp":
             logger.info("Restarting TLP...")
-            os.system("sudo tlp start")
+            subprocess.run(["sudo", "tlp", "start"])
 
         if args[1] == "service":  # Manages slimbookbattery.service
             if args[2] == "start":
-                os.system("sudo systemctl start slimbookbattery.service")
+                subprocess.run(
+                    ["sudo", "systemctl", "start", "slimbookbattery.service"]
+                )
 
             elif args[2] == "restart":
-                os.system("sudo systemctl restart slimbookbattery.service")
+                subprocess.run(
+                    ["sudo", "systemctl", "restart", "slimbookbattery.service"]
+                )
 
             elif args[2] == "stop":
-                os.system("sudo systemctl stop slimbookbattery.service")
+                subprocess.run(
+                    ["sudo", "systemctl", "stop", "slimbookbattery.service"]
+                )
 
             elif args[2] == "create":
-                os.system(
-                    "sudo cp /usr/share/slimbookbattery/src/service/slimbookbattery.service "
-                    "/lib/systemd/system/slimbookbattery.service"
+                subprocess.run(
+                    ["sudo", "cp",
+                     "/usr/share/slimbookbattery/src/service/slimbookbattery.service",
+                     "/lib/systemd/system/slimbookbattery.service"]
                 )
-                os.system(
-                    "sudo chmod 755 /usr/share/slimbookbattery/src/service/slimbookbatteryservice.sh"
+                subprocess.run(
+                    ["sudo", "chmod", "755",
+                     "/usr/share/slimbookbattery/src/service/slimbookbatteryservice.sh"]
                 )
-                os.system("systemctl daemon-reload")
+                subprocess.run(["systemctl", "daemon-reload"])
 
         if args[1] == "change_config":
             change_config(args)
@@ -244,17 +256,38 @@ def main(args):  # Args will be like --> command_name value
 
 
 def notify(msg):
-    os.system(
-        """set -x
-                display=":$(ls /tmp/.X11-unix/* | sed 's#/tmp/.X11-unix/X##' | head -n 1)"
-                user="""
-        + USER_NAME
-        + '''
-                uid=$(id -u $user)
-                sudo -u $user DISPLAY=$display DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus notify-send "Slimbook Battery" "'''
-        + msg
-        + """"
-                """
+    utils.sanitize_arg(USER_NAME)
+    utils.sanitize_arg(msg)
+
+    # Detect display number from X11 unix sockets
+    display_num = ""
+    x11_path = "/tmp/.X11-unix"
+    if os.path.isdir(x11_path):
+        for entry in os.listdir(x11_path):
+            if entry.startswith("X"):
+                display_num = entry[1:]
+                break
+
+    if not display_num:
+        logger.error("Could not detect X11 display")
+        return
+
+    # Get user UID
+    try:
+        pwnam = pwd.getpwnam(USER_NAME)
+        uid = str(pwnam.pw_uid)
+    except KeyError:
+        logger.error(f"Could not get UID for user {USER_NAME}")
+        return
+
+    env = os.environ.copy()
+    env["DISPLAY"] = f":{display_num}"
+    env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path=/run/user/{uid}/bus"
+
+    subprocess.run(
+        ["sudo", "-u", USER_NAME,
+         "notify-send", "Slimbook Battery", msg],
+        env=env
     )
 
 
@@ -279,14 +312,15 @@ def mode_settings(mode):
     graphics_before = ""
 
     # Checking graphics
-    stout = subprocess.getstatusoutput("prime-select query")
+    result = subprocess.run(
+        ["prime-select", "query"], capture_output=True, text=True
+    )
     print("Checking graphics...")
-    # nvidia = subprocess.getstatusoutput("prime-select " + stout + "| grep -i 'profile is already set'")
-    if stout[0] == 0:  #
+    if result.returncode == 0:
         graficaNvidia = True
-        graphics_before = stout
+        graphics_before = result.stdout.strip()
 
-    print(stout)
+    print(result.stdout)
 
     # If nvidia driver is not installed or does not work, we use TLP
     if not graficaNvidia:
@@ -306,37 +340,43 @@ def mode_settings(mode):
             )
             return -1
 
+        utils.sanitize_path(filepath)
+
         # GRAPHICS AMD SETTINGS de
         RADEON_POWER_PROFILE_ON_BAT = "default"
         RADEON_DPM_STATE_ON_BAT = "battery"
         RADEON_DPM_PERF_LEVEL_ON_BAT = "auto"
 
         # RADEON
-        if (
-            subprocess.getstatusoutput("lscpu | grep -i model | grep  -i Radeon")[0]
-            == 0
-        ):
+        lscpu_result = subprocess.run(
+            ["lscpu"], capture_output=True, text=True
+        )
+        if lscpu_result.returncode == 0 and "radeon" in lscpu_result.stdout.lower():
             logger.info("Radeon graphics power profile: {}".format(profile))
             if config.getboolean("SETTINGS", variable):
                 RADEON_POWER_PROFILE_ON_BAT = profile
 
-            os.system(
-                'sed -i "/RADEON_POWER_PROFILE_ON_BAT=/ cRADEON_POWER_PROFILE_ON_BAT={}" {}'.format(
-                    RADEON_POWER_PROFILE_ON_BAT, filepath
-                )
-            )
-            os.system(
-                'sed -i "/RADEON_DPM_STATE_ON_BAT=/ cRADEON_DPM_STATE_ON_BAT={}" {}'.format(
-                    RADEON_DPM_STATE_ON_BAT, filepath
-                )
-            )
-            os.system(
-                'sed -i "/RADEON_DPM_PERF_LEVEL_ON_BAT=/ cRADEON_DPM_PERF_LEVEL_ON_BAT={}" {}'.format(
-                    RADEON_DPM_PERF_LEVEL_ON_BAT, filepath
-                )
-            )
+            subprocess.run([
+                "sed", "-i",
+                f"/RADEON_POWER_PROFILE_ON_BAT=/ cRADEON_POWER_PROFILE_ON_BAT={RADEON_POWER_PROFILE_ON_BAT}",
+                filepath
+            ])
+            subprocess.run([
+                "sed", "-i",
+                f"/RADEON_DPM_STATE_ON_BAT=/ cRADEON_DPM_STATE_ON_BAT={RADEON_DPM_STATE_ON_BAT}",
+                filepath
+            ])
+            subprocess.run([
+                "sed", "-i",
+                f"/RADEON_DPM_PERF_LEVEL_ON_BAT=/ cRADEON_DPM_PERF_LEVEL_ON_BAT={RADEON_DPM_PERF_LEVEL_ON_BAT}",
+                filepath
+            ])
         # INTEL
-        elif subprocess.getstatusoutput("lspci | grep VGA | grep -i Intel")[0] == 0:
+        elif subprocess.run(
+            ["lspci"], capture_output=True, text=True
+        ).stdout.lower().find("vga") >= 0 and subprocess.run(
+            ["lspci"], capture_output=True, text=True
+        ).stdout.lower().find("intel") >= 0:
             # GRAPHICS INTEL SETTINGS
             freq_table = ""
             freq_available = ""
@@ -352,9 +392,8 @@ def mode_settings(mode):
             boost_ac = 0
 
             if os.path.isfile("/sys/kernel/debug/dri/0/i915_ring_freq_table"):
-                freq_table = subprocess.getoutput(
-                    "cat /sys/kernel/debug/dri/0/i915_ring_freq_table"
-                )
+                with open("/sys/kernel/debug/dri/0/i915_ring_freq_table") as f:
+                    freq_table = f.read()
                 freq_table = freq_table.split("\n")
                 freq_table.pop(0)
                 freq_available = ""
@@ -382,8 +421,6 @@ def mode_settings(mode):
                         min_ac = int(freq_available[i])
                         break
 
-                # Si el valor que se busca no se encuentra, el boolean freqCorrecta pasará a False y
-                # por lo tanto no se realizará ninguna modificación respecto a gráficas Intel
                 if min_bat == 0 or min_ac == 0:
                     freqCorrecta = False
 
@@ -420,7 +457,6 @@ def mode_settings(mode):
                     if boost_bat == 0 or boost_ac == 0:
                         freqCorrecta = False
 
-                # Si el boolean sigue en True querrá decir que se han obtenido valores para min, max y boost
                 if freqCorrecta:
                     logger.info(
                         "Setting GPU frequencies on bat --> {} {} {}".format(
@@ -439,60 +475,50 @@ def mode_settings(mode):
                     logger.info("Frequency not changed")
             else:
                 logger.info("Intel graphics power profile: #{}".format(profile))
-                os.system(
-                    'sed -i "/INTEL_GPU_MIN_FREQ_ON_BAT=/ c#INTEL_GPU_MIN_FREQ_ON_BAT=0" '
-                    + filepath
-                )
-                os.system(
-                    'sed -i "/INTEL_GPU_MIN_FREQ_ON_AC=/ c#INTEL_GPU_MIN_FREQ_ON_AC=0" '
-                    + filepath
-                )
-                os.system(
-                    'sed -i "/INTEL_GPU_MAX_FREQ_ON_BAT=/ c#INTEL_GPU_MAX_FREQ_ON_BAT=0" '
-                    + filepath
-                )
-                os.system(
-                    'sed -i "/INTEL_GPU_MAX_FREQ_ON_AC=/ c#INTEL_GPU_MAX_FREQ_ON_AC=0" '
-                    + filepath
-                )
-                os.system(
-                    'sed -i "/INTEL_GPU_BOOST_FREQ_ON_BAT=/ c#INTEL_GPU_BOOST_FREQ_ON_BAT=0" '
-                    + filepath
-                )
-                os.system(
-                    'sed -i "/INTEL_GPU_BOOST_FREQ_ON_AC=/ c#INTEL_GPU_BOOST_FREQ_ON_AC=0" '
-                    + filepath
-                )
+                for var_name in [
+                    "INTEL_GPU_MIN_FREQ_ON_BAT",
+                    "INTEL_GPU_MIN_FREQ_ON_AC",
+                    "INTEL_GPU_MAX_FREQ_ON_BAT",
+                    "INTEL_GPU_MAX_FREQ_ON_AC",
+                    "INTEL_GPU_BOOST_FREQ_ON_BAT",
+                    "INTEL_GPU_BOOST_FREQ_ON_AC",
+                ]:
+                    subprocess.run([
+                        "sed", "-i",
+                        f"/{var_name}=/ c#{var_name}=0",
+                        filepath
+                    ])
         else:
             logger.error("Graphics 404")
 
     mode_name = ""
     # Copies selected custom mode conf to TLP_CONF
-    # print('Passing Custom Configuration '+battery_mode+' to tlp.conf')
     if mode in MAPPING_MODES:
         logger.info(MAPPING_MODES[mode]["full_text"])
         mode_name = MAPPING_MODES[mode]["mode_name"]
 
     logger.info("\n{}[COPY TLP CUSTOM SETTINGS]{}".format(Colors.GREEN, Colors.ENDC))
     custom_file = os.path.join(HOMEDIR, ".config/slimbookbattery/custom/", mode_name)
-    exit_code, msg = subprocess.getstatusoutput(
-        "sudo cp {} {}".format(custom_file, TLP_CONF)
+    utils.sanitize_path(custom_file)
+    utils.sanitize_path(TLP_CONF)
+    result = subprocess.run(
+        ["sudo", "cp", custom_file, TLP_CONF], capture_output=True, text=True
     )
-    if exit_code == 0:
+    if result.returncode == 0:
         logger.info("File copied succesfully!")
     else:
-        logger.error("Execution failed {}".format(msg))
+        logger.error("Execution failed {}".format(result.stderr))
 
     # Sets mode changes and enables/disables TLP according to conf
     if config.getboolean("CONFIGURATION", "application_on"):
         application_on = "1"
-    else:  # Disablig TLP in conf
+    else:
         application_on = "0"
     if update_config(TLP_CONF, "TLP_ENABLE", application_on) == 0:
         logger.info("\nTLP Status = {}".format(application_on))
 
     # Restarting TLP
-    subprocess.getoutput("sudo tlp start")
+    subprocess.run(["sudo", "tlp", "start"], capture_output=True)
 
     # If nvidia driver is installed and works WE SET IT MANUALLY
 
@@ -506,16 +532,15 @@ def mode_settings(mode):
                 and graphics_before != "intel"
             ):
                 if not graphics_before == "intel":
-                    os.system("prime-select intel")
+                    subprocess.run(["prime-select", "intel"])
 
             elif (
                 not config.getboolean("SETTINGS", "graphics_ahorro")
                 and graphics_before != "on-demand"
             ):
                 if not graphics_before == "on-demand":
-                    os.system("prime-select intel")
-                    # avocado
-                    os.system("prime-select on-demand")
+                    subprocess.run(["prime-select", "intel"])
+                    subprocess.run(["prime-select", "on-demand"])
 
         elif mode == "2":
 
@@ -524,33 +549,36 @@ def mode_settings(mode):
                 and graphics_before != "on-demand"
             ):
                 if not graphics_before == "on-demand":
-                    os.system("prime-select intel")
-                    os.system("prime-select on-demand")
+                    subprocess.run(["prime-select", "intel"])
+                    subprocess.run(["prime-select", "on-demand"])
 
             elif (
                 not config.getboolean("SETTINGS", "graphics_equilibrado")
                 and graphics_before != "nvidia"
             ):
                 if not graphics_before == "nvidia":
-                    os.system("prime-select nvidia")
+                    subprocess.run(["prime-select", "nvidia"])
 
-        elif mode == "3":  # need to check
+        elif mode == "3":
             if (
                 config.getboolean("SETTINGS", "graphics_maxrendimiento")
                 and graphics_before != "on-demand"
             ):
                 if not graphics_before == "on-demand":
-                    os.system("prime-select intel")
-                    os.system("prime-select on-demand")
+                    subprocess.run(["prime-select", "intel"])
+                    subprocess.run(["prime-select", "on-demand"])
 
             elif (
                 not config.getboolean("SETTINGS", "graphics_maxrendimiento")
                 and graphics_before != "nvidia"
             ):
                 if not graphics_before == "nvidia":
-                    os.system("prime-select nvidia")
+                    subprocess.run(["prime-select", "nvidia"])
 
-        graphics_after = subprocess.getoutput("prime-select query")
+        result = subprocess.run(
+            ["prime-select", "query"], capture_output=True, text=True
+        )
+        graphics_after = result.stdout.strip()
         logger.debug(
             "Graphics before --> {} // Graphics after --> {}".format(
                 graphics_before, graphics_after
@@ -580,53 +608,49 @@ def brightness_settings(mode):
             if os.path.isdir("/sys/class/backlight"):
                 logger.debug("/sys/class/backlight exists.")
                 for name in os.listdir("/sys/class/backlight"):
+                    utils.sanitize_arg(name)
 
-                    if os.path.isfile(
-                        "/sys/class/backlight/" + name + "/max_brightness"
-                    ) and os.path.isfile(
-                        "/sys/class/backlight/" + name + "/brightness"
-                    ):
-                        brilloMax = int(
-                            subprocess.getoutput(
-                                "cat /sys/class/backlight/" + name + "/max_brightness"
-                            )
-                        )
+                    max_bright_path = f"/sys/class/backlight/{name}/max_brightness"
+                    bright_path = f"/sys/class/backlight/{name}/brightness"
+
+                    if os.path.isfile(max_bright_path) and os.path.isfile(bright_path):
+                        with open(max_bright_path) as f:
+                            brilloMax = int(f.read().strip())
                         brightness = int((brilloMax / 100) * int(set_brightness))
 
-                        exit_code = subprocess.getstatusoutput(
-                            "echo {} > /sys/class/backlight/{}/brightness".format(
-                                brightness, name
-                            )
-                        )[0]
+                        with open(bright_path, "w") as f:
+                            f.write(str(brightness))
                         logger.info(
                             "Setting Brightness (mode {})  to {} <--> {} % ... | Exit: {}".format(
-                                mode, brightness, set_brightness, exit_code
+                                mode, brightness, set_brightness, 0
                             )
                         )
 
                         # CRONTAB EDIT
-                        if not os.path.isfile("/var/spool/cron/crontabs/root"):
-                            os.system(
-                                """cp /usr/share/slimbookbattery/src/root /var/spool/cron/crontabs/root
-                                        chmod 600 /var/spool/cron/crontabs/root')
-                                        chgrp crontab /var/spool/cron/crontabs/root"""
-                            )
-                        if (
-                            subprocess.getstatusoutput(
-                                "cat /var/spool/cron/crontabs/root | grep slimbookbattery"
-                            )[0]
-                            == 0
-                        ):
-                            subprocess.getoutput(
-                                'sed -i "/slimbookbattery/ c@reboot /usr/bin/slimbookbattery-pkexec autostart" '
-                                "/var/spool/cron/crontabs/root"
-                            )
+                        cron_path = "/var/spool/cron/crontabs/root"
+                        cron_src = "/usr/share/slimbookbattery/src/root"
+                        if not os.path.isfile(cron_path):
+                            subprocess.run(["cp", cron_src, cron_path])
+                            subprocess.run(["chmod", "600", cron_path])
+                            subprocess.run(["chgrp", "crontab", cron_path])
+
+                        grep_result = subprocess.run(
+                            ["grep", "slimbookbattery", cron_path],
+                            capture_output=True
+                        )
+                        if grep_result.returncode == 0:
+                            subprocess.run([
+                                "sed", "-i",
+                                "/slimbookbattery/ c@reboot /usr/bin/slimbookbattery-pkexec autostart",
+                                cron_path
+                            ])
                             logger.debug("Crontab settings added")
                         else:
-                            subprocess.getoutput(
-                                "sed -i '$a @reboot /usr/bin/slimbookbattery-pkexec autostart' "
-                                "/var/spool/cron/crontabs/root"
-                            )
+                            subprocess.run([
+                                "sed", "-i",
+                                "$a @reboot /usr/bin/slimbookbattery-pkexec autostart",
+                                cron_path
+                            ])
                             logger.debug("Crontab settings added")
                     else:
                         logger.error("Brightness file not found")
@@ -636,61 +660,70 @@ def brightness_settings(mode):
         else:
             # CRONTAB EDIT
             logger.info("Brightness setting is off")
-            if not os.path.isfile("/var/spool/cron/crontabs/root"):
-                os.system(
-                    """cp /usr/share/slimbookbattery/src/root /var/spool/cron/crontabs/root
-                            chmod 600 /var/spool/cron/crontabs/root')
-                            chgrp crontab /var/spool/cron/crontabs/root"""
-                )
-            if (
-                os.system("cat /var/spool/cron/crontabs/root | grep slimbookbattery")
-                == 0
-            ):
-                os.system(
-                    'sed -i "/slimbookbattery/ c#@reboot /usr/bin/slimbookbattery-pkexec autostart" '
-                    "/var/spool/cron/crontabs/root"
-                )
+            cron_path = "/var/spool/cron/crontabs/root"
+            cron_src = "/usr/share/slimbookbattery/src/root"
+            if not os.path.isfile(cron_path):
+                subprocess.run(["cp", cron_src, cron_path])
+                subprocess.run(["chmod", "600", cron_path])
+                subprocess.run(["chgrp", "crontab", cron_path])
+
+            grep_result = subprocess.run(
+                ["grep", "slimbookbattery", cron_path],
+                capture_output=True
+            )
+            if grep_result.returncode == 0:
+                subprocess.run([
+                    "sed", "-i",
+                    "/slimbookbattery/ c#@reboot /usr/bin/slimbookbattery-pkexec autostart",
+                    cron_path
+                ])
                 logger.debug("Crontab settings commented")
 
     else:  # Disabling crontab settings
         logger.info("Application is off --> Restoring brightnes management")
-        if not os.path.isfile("/var/spool/cron/crontabs/root"):
-            os.system(
-                """cp /usr/share/slimbookbattery/src/root /var/spool/cron/crontabs/root
-                        chmod 600 /var/spool/cron/crontabs/root')
-                        chgrp crontab /var/spool/cron/crontabs/root"""
-            )
-        if os.system("cat /var/spool/cron/crontabs/root | grep slimbookbattery") == 0:
-            os.system(
-                'sed -i "/slimbookbattery/ c#@reboot /usr/bin/slimbookbattery-pkexec autostart" '
-                "/var/spool/cron/crontabs/root"
-            )
+        cron_path = "/var/spool/cron/crontabs/root"
+        cron_src = "/usr/share/slimbookbattery/src/root"
+        if not os.path.isfile(cron_path):
+            subprocess.run(["cp", cron_src, cron_path])
+            subprocess.run(["chmod", "600", cron_path])
+            subprocess.run(["chgrp", "crontab", cron_path])
+
+        grep_result = subprocess.run(
+            ["grep", "slimbookbattery", cron_path],
+            capture_output=True
+        )
+        if grep_result.returncode == 0:
+            subprocess.run([
+                "sed", "-i",
+                "/slimbookbattery/ c#@reboot /usr/bin/slimbookbattery-pkexec autostart",
+                cron_path
+            ])
             logger.debug("Crontab settings commented")
 
 
 def update_config(filepath, variable, value):
+    utils.sanitize_path(filepath)
+    utils.sanitize_arg(variable)
+    utils.sanitize_arg(value)
+
     print(variable, value)
     try:
-        call = subprocess.getoutput("cat " + filepath)
+        with open(filepath, "r") as f:
+            content = f.read()
         patron = re.compile(r"{}=(.*)".format(variable))
-        last_value = patron.search(call)[1]
+        last_value = patron.search(content)[1]
     except Exception:
         last_value = ""
 
     print(last_value, filepath)
 
     if last_value != value:
-        command = (
-            "sudo sed -i '/"
-            + variable
-            + "/ c"
-            + variable
-            + "="
-            + value
-            + "' "
-            + filepath
-        )
-        if os.system(command) == 0:
+        result = subprocess.run([
+            "sudo", "sed", "-i",
+            f"/{variable}/ c{variable}={value}",
+            filepath
+        ], capture_output=True, text=True)
+        if result.returncode == 0:
             logger.info(
                 "Info: {} updated in {}, value: {}".format(variable, filepath, value)
             )

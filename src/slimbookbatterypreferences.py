@@ -46,7 +46,11 @@ USER_NAME = utils.get_user()
 HOMEDIR = os.path.expanduser(f"~{USER_NAME}")
 SESSION_TYPE = os.environ.get("XDG_SESSION_TYPE")
 
-VTE_VERSION = subprocess.getstatusoutput("apt show gir1.2-vte-2.91 | grep Version")
+_vte_result = subprocess.run(
+    ["apt", "show", "gir1.2-vte-2.91"],
+    capture_output=True, text=True
+)
+VTE_VERSION = (_vte_result.returncode, _vte_result.stdout)
 
 UPDATES_DIR = os.path.join(CURRENT_PATH, "updates", "_updates")
 IMAGES_PATH = os.path.normpath(os.path.join(CURRENT_PATH, "..", "images"))
@@ -418,15 +422,13 @@ class InfoPageGrid(BasePageGrid):
             )
             desktop = os.environ.get("XDG_CURRENT_DESKTOP")
 
-            cmd = "pkexec slimbookbattery-pkexec report {path} {desktop} {user_home}".format(
-                path=path, desktop=desktop, user_home=HOMEDIR
-            )
-            code, output = subprocess.getstatusoutput(cmd)
-            if code == 0:
+            cmd = ["pkexec", "slimbookbattery-pkexec", "report", path, desktop, HOMEDIR]
+            result = subprocess.run(cmd, capture_output=True, text=True)
+            if result.returncode == 0:
                 logger.info(_("Report file generated"))
             else:
                 logger.info(_("Report fail"))
-                logger.error(output)
+                logger.error(result.stderr)
         elif response == Gtk.ResponseType.CANCEL:
             logger.info(_("Report file canceled"))
         save_dialog.destroy()
@@ -580,15 +582,28 @@ class BatteryGrid(BasePageGrid):
 
     @staticmethod
     def get_battery_data():
-        code, battery_raw = subprocess.getstatusoutput(
-            "upower -i `upower -e | grep 'BAT'`"
+        result = subprocess.run(
+            ["upower", "-e"], capture_output=True, text=True
+        )
+        battery_path = ""
+        if result.returncode == 0:
+            for line in result.stdout.split("\n"):
+                if "BAT" in line:
+                    battery_path = line.strip()
+                    break
+
+        if not battery_path:
+            return 1, {}
+
+        result = subprocess.run(
+            ["upower", "-i", battery_path], capture_output=True, text=True
         )
         battery_data = {}
-        for line in battery_raw.split("\n"):
+        for line in result.stdout.split("\n"):
             if ":" in line:
                 key, value = line.split(":", 1)
                 battery_data[key.strip()] = value.strip()
-        return code, battery_data
+        return result.returncode, battery_data
 
     def _update_labels(self, *args, **kwargs):
         code, battery_data = self.get_battery_data()
@@ -774,8 +789,10 @@ class GeneralGrid(BasePageGrid):
             self.content["saving_tdpsync"] = button
             self.grid.attach(button, self.CONTENT, row, 1, 1)
 
-            code, msg = subprocess.getstatusoutput(f"which {tdp_controller}")
-            if code != 0:
+            result = subprocess.run(
+                ["which", tdp_controller], capture_output=True, text=True
+            )
+            if result.returncode != 0:
                 logger.error("TDP Controller not installed")
                 button.set_sensitive(False)
                 button.set_state(False)
@@ -896,12 +913,14 @@ class GeneralGrid(BasePageGrid):
                 logger.info(f"Setting workmode {work_mode} ...")
                 self.work_mode = work_mode
 
-                code, msg = subprocess.getstatusoutput(
-                    f"pkexec slimbookbattery-pkexec change_config TLP_DEFAULT_MODE {work_mode}"
+                result = subprocess.run(
+                    ["pkexec", "slimbookbattery-pkexec", "change_config",
+                     "TLP_DEFAULT_MODE", work_mode],
+                    capture_output=True, text=True
                 )
 
-                if code != 0:
-                    logger.error(msg)
+                if result.returncode != 0:
+                    logger.error(result.stderr)
 
         # Enables autostart
         if self.autostart_initial:
@@ -1185,9 +1204,15 @@ class SettingsGrid(BasePageGrid):
 
     @staticmethod
     def get_governor():
-        governors = subprocess.getoutput(
-            "for i in /sys/devices/system/cpu/cpu*/cpufreq/scaling_driver; do cat $i; done"
-        ).split("\n")
+        import glob
+        governors = []
+        for path in glob.glob("/sys/devices/system/cpu/cpu*/cpufreq/scaling_driver"):
+            try:
+                with open(path) as f:
+                    governors.append(f.read().strip())
+            except Exception:
+                continue
+
         governor_driver = None
 
         for governor_driver in governors:
@@ -1208,7 +1233,8 @@ class SettingsGrid(BasePageGrid):
     def get_usb_list():
         USB_ID_REGEX = re.compile("ID ([a-f0-9]{4}:[a-f0-9]{4})")
         usb_list = {}
-        lsusb_lines = subprocess.getoutput("lsusb").split("\n")
+        result = subprocess.run(["lsusb"], capture_output=True, text=True)
+        lsusb_lines = result.stdout.split("\n") if result.returncode == 0 else []
         for line in lsusb_lines:
             match = USB_ID_REGEX.search(line)
             if match:
@@ -1507,7 +1533,19 @@ class SettingsGrid(BasePageGrid):
 
     def save_selection(self):
         content = pathlib.Path(self.custom_file_path).read_text()
-        base_cmd = 'sed -i "/{search}=/ c{search}={value}" {file}'
+
+        def _sed_replace(search, value):
+            utils.sanitize_path(self.custom_file_path)
+            utils.sanitize_arg(search)
+            result = subprocess.run([
+                "sed", "-i",
+                f"/{search}=/ c{search}={value}",
+                self.custom_file_path
+            ], capture_output=True, text=True)
+            logger.info(
+                f'[{self.custom_file}] Setting {search} to "{value}" '
+                f'--> Exit({result.returncode}): {result.stderr}'
+            )
 
         button = self.content["governor"]
         active = button.get_active_iter()
@@ -1515,27 +1553,15 @@ class SettingsGrid(BasePageGrid):
             search = "CPU_SCALING_GOVERNOR_ON_BAT"
             model = button.get_model()
             value = model[active][1]
-            if "{search}={value}".format(search=search, value=value) not in content:
-                cmd = base_cmd.format(
-                    search=search, value=value, file=self.custom_file_path
-                )
-                code, msg = subprocess.getstatusoutput(cmd)
-                logger.info(
-                    f'[{self.custom_file}] Setting {search} saving to "{value}" --> Exit({code}): {msg}'
-                )
+            if f"{search}={value}" not in content:
+                _sed_replace(search, value)
 
         value = config.getint(
             "SETTINGS", self.SECTION_MAPPING[self.custom_file]["limit_cpu"]
         )
         for search, value in self.CPU_LIMIT[value].items():
-            if "{search}={value}".format(search=search, value=value) not in content:
-                cmd = base_cmd.format(
-                    search=search, value=value, file=self.custom_file_path
-                )
-                code, msg = subprocess.getstatusoutput(cmd)
-                logger.info(
-                    f'[{self.custom_file}] Setting {search} saving to "{value}" --> Exit({code}): {msg}'
-                )
+            if f"{search}={value}" not in content:
+                _sed_replace(search, value)
 
         for key, search_items in {
             "sound": "SOUND_POWER_SAVE_ON_BAT",
@@ -1558,17 +1584,9 @@ class SettingsGrid(BasePageGrid):
                 value = "1" if button.get_active() else "0"
 
             for search in search_items.split(" "):
-                # print('{}'.format(Colors.RED)+search+'{}'.format(Colors.ENDC))
-                if "{search}={value}".format(search=search, value=value) not in content:
-                    # print('{}Not in content{}'.format(Colors.GREEN, Colors.ENDC))
+                if f"{search}={value}" not in content:
                     if search in content:
-                        cmd = base_cmd.format(
-                            search=search, value=value, file=self.custom_file_path
-                        )
-                        code, msg = subprocess.getstatusoutput(cmd)
-                        logger.info(
-                            f'[{self.custom_file}] Setting {search} saving to "{value}" --> Exit({code}): {msg}'
-                        )
+                        _sed_replace(search, value)
 
         for key, search in {
             "disabled": "DEVICES_TO_DISABLE_ON_BAT_NOT_IN_USE",
@@ -1582,13 +1600,7 @@ class SettingsGrid(BasePageGrid):
             if button_wifi.get_active():
                 value.append("wifi")
             value = " ".join(value)
-            cmd = base_cmd.format(
-                search=search, value=value, file=self.custom_file_path
-            )
-            code, msg = subprocess.getstatusoutput(cmd)
-            logger.info(
-                f'[{self.custom_file}] Setting {search} saving to "{value}" --> Exit({code}): {msg}'
-            )
+            _sed_replace(search, value)
 
         button = self.content["wifi_lan"]
         value = "wifi" if button.get_active() else ""
@@ -1596,13 +1608,7 @@ class SettingsGrid(BasePageGrid):
             "DEVICES_TO_DISABLE_ON_LAN_CONNECT",
             "DEVICES_TO_ENABLE_ON_LAN_DISCONNECT",
         ]:
-            cmd = base_cmd.format(
-                search=search, value=value, file=self.custom_file_path
-            )
-            code, msg = subprocess.getstatusoutput(cmd)
-            logger.info(
-                f'[{self.custom_file}] Setting {search} saving to "{value}" --> Exit({code}): {msg}'
-            )
+            _sed_replace(search, value)
 
         button = self.content["usb_list"]
         for key, search in {
@@ -1610,15 +1616,9 @@ class SettingsGrid(BasePageGrid):
             "new_usb_list": "USB_DENYLIST",
         }.items():
             value = button.get_text()
-            if "{search}={value}".format(search=search, value=value) not in content:
+            if f"{search}={value}" not in content:
                 if search in content:
-                    cmd = base_cmd.format(
-                        search=search, value=value, file=self.custom_file_path
-                    )
-                    code, msg = subprocess.getstatusoutput(cmd)
-                    logger.info(
-                        f'[{self.custom_file}] Setting {search} saving to "{value}" --> Exit({code}): {msg}'
-                    )
+                    _sed_replace(search, value)
 
 
 class CyclesGrid(BasePageGrid):
@@ -1743,7 +1743,8 @@ class Preferences(Gtk.ApplicationWindow):
             for file in os.listdir(UPDATES_DIR):
 
                 process = os.path.join(UPDATES_DIR, file)
-                proc = subprocess.Popen(f"bash {process}", shell=True)
+                utils.sanitize_path(process)
+                proc = subprocess.Popen(["bash", process])
 
                 # Wait for child process to terminate. Returns returncode attribute.
                 proc.wait()
@@ -1784,7 +1785,7 @@ class Preferences(Gtk.ApplicationWindow):
             self.set_ui()
         except Exception:
             logger.exception("Unexpected error")
-            os.system("pkexec slimbookbattery-pkexec restore")
+            subprocess.run(["pkexec", "slimbookbattery-pkexec", "restore"])
             config.read(CONFIG_FILE)
 
             try:
@@ -2050,7 +2051,7 @@ class Preferences(Gtk.ApplicationWindow):
             # self.show_all()
 
         elif name == "restore":
-            os.system("pkexec slimbookbattery-pkexec restore")
+            subprocess.run(["pkexec", "slimbookbattery-pkexec", "restore"])
             config.read(CONFIG_FILE)
 
             for children in self.get_children():
@@ -2100,38 +2101,47 @@ class Preferences(Gtk.ApplicationWindow):
             logger.info(f"Setting mode {mode} animations")
             if mode == "0":  # Application off
                 logger.info("Animations Active")
-                os.system(
-                    "dconf write /org/gnome/desktop/interface/enable-animations true"
-                )
-                os.system(
-                    "dconf write /org/gnome/shell/extensions/dash-to-panel/animate-app-switch true"
-                )
-                os.system(
-                    "dconf write /org/gnome/shell/extensions/dash-to-panel/animate-window-launch true"
-                )
+                subprocess.run([
+                    "dconf", "write",
+                    "/org/gnome/desktop/interface/enable-animations", "true"
+                ])
+                subprocess.run([
+                    "dconf", "write",
+                    "/org/gnome/shell/extensions/dash-to-panel/animate-app-switch", "true"
+                ])
+                subprocess.run([
+                    "dconf", "write",
+                    "/org/gnome/shell/extensions/dash-to-panel/animate-window-launch", "true"
+                ])
             elif mode in self.ANIMATIONS:
                 if config.getboolean("SETTINGS", self.ANIMATIONS.get(mode)):
                     logger.info("Animations Inactive")
-                    os.system(
-                        "dconf write /org/gnome/desktop/interface/enable-animations false"
-                    )
-                    os.system(
-                        "dconf write /org/gnome/shell/extensions/dash-to-panel/animate-app-switch false"
-                    )
-                    os.system(
-                        "dconf write /org/gnome/shell/extensions/dash-to-panel/animate-window-launch false"
-                    )
+                    subprocess.run([
+                        "dconf", "write",
+                        "/org/gnome/desktop/interface/enable-animations", "false"
+                    ])
+                    subprocess.run([
+                        "dconf", "write",
+                        "/org/gnome/shell/extensions/dash-to-panel/animate-app-switch", "false"
+                    ])
+                    subprocess.run([
+                        "dconf", "write",
+                        "/org/gnome/shell/extensions/dash-to-panel/animate-window-launch", "false"
+                    ])
                 else:
                     logger.info("Animations Active")
-                    os.system(
-                        "dconf write /org/gnome/desktop/interface/enable-animations true"
-                    )
-                    os.system(
-                        "dconf write /org/gnome/shell/extensions/dash-to-panel/animate-app-switch true"
-                    )
-                    os.system(
-                        "dconf write /org/gnome/shell/extensions/dash-to-panel/animate-window-launch true"
-                    )
+                    subprocess.run([
+                        "dconf", "write",
+                        "/org/gnome/desktop/interface/enable-animations", "true"
+                    ])
+                    subprocess.run([
+                        "dconf", "write",
+                        "/org/gnome/shell/extensions/dash-to-panel/animate-app-switch", "true"
+                    ])
+                    subprocess.run([
+                        "dconf", "write",
+                        "/org/gnome/shell/extensions/dash-to-panel/animate-window-launch", "true"
+                    ])
             else:
                 logger.info("mode not found")
         else:
@@ -2160,8 +2170,10 @@ class Preferences(Gtk.ApplicationWindow):
         reboot_indicators(mode)
 
         # Settings application
-        command = "pkexec slimbookbattery-pkexec apply"
-        subprocess.Popen(command, shell=True, stdin=None, stdout=None, close_fds=True)
+        subprocess.Popen(
+            ["pkexec", "slimbookbattery-pkexec", "apply"],
+            stdin=None, stdout=None, close_fds=True
+        )
 
     def check_recommendations(self):
         def show_alert(data):
@@ -2183,12 +2195,14 @@ class Preferences(Gtk.ApplicationWindow):
                 "show_var": "add-tlp-repository-alert",
             }
 
-            cmd = 'cat /etc/apt/sources.list.d/* | grep "tlp"'
-            code, str = subprocess.getstatusoutput(cmd)
+            result = subprocess.run(
+                ["grep", "-r", "tlp", "/etc/apt/sources.list.d/"],
+                capture_output=True, text=True
+            )
             if (
                 not utils.get_version(TLP_VERSION) >= utils.get_version("1.5")
                 and config.getboolean("CONFIGURATION", "add-tlp-repository-alert")
-                and code != 0
+                and result.returncode != 0
                 and VTE_VERSION[0] == 0
             ):
                 show_alert(data)
